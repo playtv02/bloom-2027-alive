@@ -1252,7 +1252,8 @@
     'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
     'github': '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>',
     'activity': '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
-    'smartphone': '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>'
+    'smartphone': '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+    'utensils': '<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2M7 2v20M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>'
   };
 
   function ico(name, size = 16, strokeWidth = 2, extraStyle = '') {
@@ -1333,7 +1334,11 @@
         weeklyWater: [0, 0, 0, 0, 0, 0, 0],
         autoSync: true,
         syncSource: '',
-        lastHealthSync: ''
+        lastHealthSync: '',
+        calories: 0,
+        calorieGoal: 2000,
+        selectedMealSlot: 'Breakfast',
+        meals: []
       },
       finances: {
         monthIdx: now.getMonth(),
@@ -1383,6 +1388,9 @@
           reset: Object.assign({}, base.reset, parsed.reset || {})
         });
         if (!Array.isArray(merged.goals)) merged.goals = [];
+        if (!Array.isArray(merged.health.meals)) merged.health.meals = [];
+        if (!merged.health.calorieGoal) merged.health.calorieGoal = 2000;
+        if (!merged.health.selectedMealSlot) merged.health.selectedMealSlot = 'Breakfast';
         if (!merged.goals.some(g => g.isMain || g.autoHealth || g.id === 'g_main_health')) {
           merged.goals.unshift({ id: 'g_main_health', title: 'Being healthy in 2027', pillar: 'Main Goal', progress: 0, color: 'mint', isMain: true, autoHealth: true });
         }
@@ -1708,16 +1716,27 @@
   let lastAccelMag = 0;
   let lastStepTs = 0;
 
+  function getTotalCalories() {
+    const h = state.health;
+    if (Array.isArray(h.meals) && h.meals.length > 0) {
+      return h.meals.reduce((s, m) => s + (Number(m.kcal) || 0), 0);
+    }
+    return Math.max(0, Math.round(Number(h.calories) || 0));
+  }
+
   function computeHealthScore() {
     const h = state.health;
     const stepsPct = Math.min(100, Math.round(((Number(h.steps) || 0) / Math.max(1, Number(h.stepsGoal) || 8000)) * 100));
     const waterPct = Math.min(100, Math.round(((Number(h.water) || 0) / Math.max(1, Number(h.waterGoal) || 8)) * 100));
     const sleepPct = h.sleep > 0 ? Math.min(100, Math.round(((Number(h.sleep) || 0) / Math.max(1, Number(h.sleepGoal) || 8)) * 100)) : 0;
     const workPct = Math.min(100, Math.round(((h.workouts || []).length / Math.max(1, Number(h.workoutGoal) || 3)) * 100));
-    const overall = Math.round((stepsPct + waterPct + sleepPct + workPct) / 4);
+    const cal = getTotalCalories();
+    const calGoal = Math.max(500, Number(h.calorieGoal) || 2000);
+    const calPct = cal <= 0 ? 0 : (cal <= calGoal ? Math.min(100, Math.round((cal / calGoal) * 100)) : Math.max(40, Math.round(100 - ((cal - calGoal) / calGoal) * 100)));
+    const overall = Math.round((stepsPct + waterPct + sleepPct + workPct + calPct) / 5);
     const main = (state.goals || []).find(g => g.isMain || g.autoHealth || g.id === 'g_main_health');
     if (main) main.progress = overall;
-    return { overall, stepsPct, waterPct, sleepPct, workPct };
+    return { overall, stepsPct, waterPct, sleepPct, workPct, calPct, cal, calGoal };
   }
 
   function renderMainHealthGoalCard(compact = false) {
@@ -1755,16 +1774,17 @@
               <span class="pixel-num" style="font-size:${compact?14:17}px;line-height:1;">${sc.overall}%</span>
             </div>
           </div>
-          <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:7px 12px;">
+          <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;">
             ${[
               { lbl: 'Steps', val: sc.stepsPct, col: '#34d399' },
               { lbl: 'Water', val: sc.waterPct, col: '#38bdf8' },
               { lbl: 'Sleep', val: sc.sleepPct, col: '#a78bfa' },
-              { lbl: 'Workouts', val: sc.workPct, col: '#fbbf24' }
-            ].map(p => `
-              <div>
-                <div class="between text-xs fw-600" style="margin-bottom:3px;font-size:10.5px;">
-                  <span style="color:var(--text-sec);">${p.lbl}</span>
+              { lbl: 'Workouts', val: sc.workPct, col: '#fbbf24' },
+              { lbl: 'Calories', val: sc.calPct, col: '#fb923c' }
+            ].map((p, idx) => `
+              <div style="${idx===4?'grid-column:1/-1;':''}">
+                <div class="between text-xs fw-600" style="margin-bottom:2px;font-size:10.5px;">
+                  <span style="color:var(--text-sec);">${p.lbl}${idx===4?` (${sc.cal.toLocaleString()}/${sc.calGoal.toLocaleString()} kcal)`:''}</span>
                   <span>${p.val}%</span>
                 </div>
                 <div style="height:5px;border-radius:999px;background:rgba(120,132,172,0.22);overflow:hidden;">
@@ -1907,9 +1927,16 @@
         const s = flat.steps ?? flat.stepCount ?? flat.dailySteps;
         const sl = flat.sleep ?? flat.sleepHours ?? flat.sleep_hours;
         const wt = flat.water ?? flat.waterGlasses ?? flat.hydration;
+        const kc = flat.calories ?? flat.kcal ?? flat.caloriesConsumed;
         if (s != null && !isNaN(Number(s))) { state.health.steps = Math.round(Number(s)); imported++; }
         if (sl != null && !isNaN(Number(sl))) { state.health.sleep = Math.round(Number(sl) * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
         if (wt != null && !isNaN(Number(wt))) { state.health.water = Math.round(Number(wt)); state.health.weeklyWater[6] = state.health.water; imported++; }
+        if (kc != null && !isNaN(Number(kc))) {
+          const kv = Math.round(Number(kc));
+          state.health.calories = kv;
+          state.health.meals = kv > 0 ? [{ id: 'm_imp_' + Date.now(), name: 'Imported total', kcal: kv, slot: 'Snack', time: formatClock() }] : [];
+          imported++;
+        }
       }
     } else {
       // Parse CSV (Google Fit / Health Connect / Samsung Health style headers)
@@ -1924,6 +1951,12 @@
           else if (hd.includes('sleep') && hd.includes('min')) { state.health.sleep = Math.round((val / 60) * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
           else if (hd.includes('sleep')) { state.health.sleep = Math.round(val * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
           else if (hd.includes('water') || hd.includes('hydrat')) { state.health.water = Math.round(val); state.health.weeklyWater[6] = state.health.water; imported++; }
+          else if (hd.includes('calor') || hd.includes('kcal')) {
+            const kv = Math.round(val);
+            state.health.calories = kv;
+            state.health.meals = kv > 0 ? [{ id: 'm_imp_' + Date.now(), name: 'Imported total', kcal: kv, slot: 'Snack', time: formatClock() }] : [];
+            imported++;
+          }
         });
       }
     }
@@ -3226,7 +3259,7 @@
           <div>
             <div class="eyebrow">Water & Steps</div>
             <div class="pixel-num" style="font-size:23px; margin-top:4px;">${state.health.water}/${state.health.waterGoal} <span class="text-xs text-muted" style="font-family:var(--font-sans);">glasses</span></div>
-            <div class="text-xs text-sec mt-1">👟 ${state.health.steps.toLocaleString()} steps today</div>
+            <div class="text-xs text-sec mt-1">👟 ${state.health.steps.toLocaleString()} steps · 🔥 ${getTotalCalories().toLocaleString()} kcal</div>
           </div>
           <button type="button" class="btn-dark" id="quickWaterBtn">+1 Glass</button>
         </div>
@@ -3428,6 +3461,27 @@
     const wkR = 30, wkC = 2 * Math.PI * wkR, wkOffset = wkC - (wkC * workoutPct / 100);
 
     const activities = ['Walk', 'Run', 'Gym', 'Yoga', 'Pilates', 'Dance', 'Cycle', 'Swim', 'Other'];
+    const totalCal = getTotalCalories();
+    const calGoal = Math.max(500, Number(h.calorieGoal) || 2000);
+    const estBurned = Math.round((Number(h.steps) || 0) * 0.04);
+    const calLeft = Math.round(calGoal + estBurned - totalCal);
+    const calOver = calLeft < 0;
+    const calPct = Math.min(100, Math.round((totalCal / calGoal) * 100));
+    const calR = 44, calC = 2 * Math.PI * calR, calOff = calC - (calC * calPct / 100);
+    const mealSlots = ['Breakfast', 'Lunch', 'Dinner', 'Snack'];
+    const mealPresets = [
+      { name: 'Oats & Fruit', kcal: 280 },
+      { name: 'Poha / Upma', kcal: 260 },
+      { name: '2 Boiled Eggs', kcal: 150 },
+      { name: 'Dal + 2 Roti', kcal: 380 },
+      { name: 'Paneer / Veg Bowl', kcal: 420 },
+      { name: 'Chai / Coffee', kcal: 90 },
+      { name: 'Nuts / Almonds', kcal: 170 },
+      { name: 'Protein Shake', kcal: 220 }
+    ];
+    const mealsList = Array.isArray(h.meals) ? h.meals : [];
+    const curSlot = h.selectedMealSlot || 'Breakfast';
+
     const durations = ['15 min', '30 min', '45 min', '60 min', '90 min'];
 
     el.innerHTML = `
@@ -3566,6 +3620,77 @@
             <span class="row gap-1"><span style="width:8px;height:8px;border-radius:3px;background:#8b8cf8;"></span> Sleep</span>
             <span class="row gap-1"><span style="width:8px;height:8px;border-radius:3px;background:#38bdf8;"></span> Water</span>
           </div>
+        </div>
+      </div>
+
+      <!-- Calories Counter Card -->
+      <div class="glass-card alive-enter" style="--i:2;" id="caloriesCard">
+        <div class="between wrap gap-2 mb-3">
+          <div class="row gap-2">
+            ${ico('utensils', 18)}
+            <div>
+              <div class="serif-heading" style="font-size:21px;line-height:1.1;">Calories</div>
+              <div class="text-xs text-muted mt-1">Daily fuel · goal ${calGoal.toLocaleString()} kcal</div>
+            </div>
+          </div>
+          <div class="row gap-2 wrap">
+            <span class="glass-pill text-xs fw-600" style="padding:4px 10px;">🔥 ~${estBurned.toLocaleString()} burned</span>
+            <span class="glass-pill text-xs fw-600" style="padding:4px 10px;color:${calOver?'#fb7185':'#34d399'};">${calOver ? `${Math.abs(calLeft).toLocaleString()} over` : `${calLeft.toLocaleString()} left`}</span>
+          </div>
+        </div>
+
+        <div class="bento-2" style="align-items:center;">
+          <div class="row gap-3" style="align-items:center;">
+            <div style="position:relative;width:116px;height:116px;flex-shrink:0;">
+              <svg viewBox="0 0 108 108" width="116" height="116">
+                <circle cx="54" cy="54" r="${calR}" fill="none" stroke="rgba(120,132,172,0.22)" stroke-width="10"/>
+                <circle cx="54" cy="54" r="${calR}" fill="none" stroke="${calOver?'#fb7185':calPct>=85?'#34d399':'#fb923c'}" stroke-width="10"
+                  stroke-dasharray="${calC}" stroke-dashoffset="${calOff}" stroke-linecap="round"
+                  transform="rotate(-90 54 54)" style="transition:stroke-dashoffset 0.5s var(--smooth-ease),stroke 0.3s ease;"/>
+              </svg>
+              <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;">
+                <span class="pixel-num" style="font-size:21px;line-height:1;">${totalCal.toLocaleString()}</span>
+                <span style="font-size:10px;color:var(--text-muted);margin-top:2px;">of ${calGoal.toLocaleString()}</span>
+              </div>
+            </div>
+            <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
+              <div class="row wrap gap-1">
+                ${mealSlots.map(sl => `<button type="button" class="btn-soft ${curSlot===sl?'active':''}" data-mslot="${sl}" style="padding:5px 10px;font-size:11px;">${sl}</button>`).join('')}
+              </div>
+              <div class="row gap-2">
+                <input id="mealNameInput" class="input-glass" placeholder="Meal name (e.g. Roti, Dosa)" style="padding:8px 11px;font-size:12.5px;" />
+                <input id="mealKcalInput" type="number" inputmode="numeric" class="input-glass" placeholder="kcal" style="width:82px;flex-shrink:0;padding:8px 10px;font-size:12.5px;" />
+                <button type="button" class="btn-dark" id="addMealBtn" style="flex-shrink:0;padding:8px 13px;">+</button>
+              </div>
+              <div class="row wrap gap-1">
+                ${[100, 250, 500].map(k => `<button type="button" class="btn-soft" data-qkcal="${k}" style="padding:4px 10px;font-size:11px;">+${k} kcal</button>`).join('')}
+                ${mealsList.length ? `<button type="button" class="btn-soft" id="clearMealsBtn" style="padding:4px 10px;font-size:11px;color:#fb7185;">Clear</button>` : ''}
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="text-xs text-muted fw-600 mb-2">Quick add</div>
+            <div class="row wrap gap-1">
+              ${mealPresets.map(mp => `<button type="button" class="btn-soft" data-preset-name="${escapeHtml(mp.name)}" data-preset-kcal="${mp.kcal}" style="padding:5px 10px;font-size:11px;">${escapeHtml(mp.name)} · ${mp.kcal}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+
+        <div class="mt-3" style="display:flex;flex-direction:column;gap:6px;max-height:175px;overflow-y:auto;">
+          ${mealsList.length ? mealsList.map(m => `
+            <div class="between" style="padding:8px 11px;border-radius:13px;background:rgba(255,255,255,0.16);">
+              <div class="row gap-2" style="min-width:0;">
+                <span class="glass-pill text-xs fw-600" style="padding:2px 8px;font-size:10px;flex-shrink:0;">${escapeHtml(m.slot || 'Meal')}</span>
+                <span class="text-sm fw-600" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtml(m.name)}</span>
+              </div>
+              <div class="row gap-2" style="flex-shrink:0;">
+                <span class="text-xs text-muted">${escapeHtml(m.time || '')}</span>
+                <span class="text-sm fw-600" style="color:#fb923c;">${Number(m.kcal).toLocaleString()} kcal</span>
+                <button type="button" data-del-meal="${m.id}" aria-label="Remove ${escapeHtml(m.name)}" style="background:none;border:none;color:var(--text-muted);cursor:pointer;font-size:15px;">×</button>
+              </div>
+            </div>
+          `).join('') : `<div class="text-xs text-muted" style="text-align:center;padding:10px;">No meals logged today — tap a preset or add your meal above.</div>`}
         </div>
       </div>
 
@@ -3751,6 +3876,54 @@
     });
     el.querySelectorAll('[data-jump]').forEach(c => c.addEventListener('click', () => {}));
 
+    // Calories Counter handlers
+    const logMeal = (name, kcal, btnEl) => {
+      const k = Math.round(Number(kcal) || 0);
+      if (k <= 0) { showToast('Enter calories (kcal)'); return; }
+      if (!Array.isArray(h.meals)) h.meals = [];
+      h.meals.unshift({
+        id: 'm' + Date.now() + Math.floor(Math.random() * 99),
+        name: (name || `${h.selectedMealSlot || 'Meal'}`).trim(),
+        kcal: k,
+        slot: h.selectedMealSlot || 'Breakfast',
+        time: formatClock()
+      });
+      h.calories = getTotalCalories();
+      state.points += 5;
+      computeHealthScore();
+      saveState();
+      playSound('habit');
+      if (btnEl) { floatXP(`+${k} kcal`, btnEl); burstFromEl(btnEl, 'sparkle', 10); }
+      showToast(`Logged ${name || 'meal'} (${k} kcal)`);
+      renderHealth(el);
+    };
+    el.querySelectorAll('[data-mslot]').forEach(b => b.addEventListener('click', () => {
+      h.selectedMealSlot = b.dataset.mslot; saveState(); playSound('tap'); renderHealth(el);
+    }));
+    const addMealAction = (btnEl) => {
+      const nm = document.getElementById('mealNameInput').value.trim();
+      const kc = document.getElementById('mealKcalInput').value;
+      logMeal(nm || h.selectedMealSlot || 'Meal', kc, btnEl);
+    };
+    document.getElementById('addMealBtn').addEventListener('click', (e) => addMealAction(e.currentTarget));
+    document.getElementById('mealKcalInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMealAction(e.currentTarget); });
+    document.getElementById('mealNameInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') addMealAction(document.getElementById('addMealBtn')); });
+    el.querySelectorAll('[data-qkcal]').forEach(b => b.addEventListener('click', () => {
+      logMeal(`${h.selectedMealSlot || 'Quick'} meal`, Number(b.dataset.qkcal), b);
+    }));
+    el.querySelectorAll('[data-preset-name]').forEach(b => b.addEventListener('click', () => {
+      logMeal(b.dataset.presetName, Number(b.dataset.presetKcal), b);
+    }));
+    el.querySelectorAll('[data-del-meal]').forEach(b => b.addEventListener('click', () => {
+      h.meals = (h.meals || []).filter(m => m.id !== b.dataset.delMeal);
+      h.calories = getTotalCalories();
+      computeHealthScore(); saveState(); playSound('undo'); renderHealth(el);
+    }));
+    const clrMeals = document.getElementById('clearMealsBtn');
+    if (clrMeals) clrMeals.addEventListener('click', () => {
+      h.meals = []; h.calories = 0; computeHealthScore(); saveState(); playSound('undo'); renderHealth(el); showToast('Cleared today meals');
+    });
+
     const editGoalsBtn = document.getElementById('editHealthGoalsBtn');
     if (editGoalsBtn) editGoalsBtn.addEventListener('click', () => {
       openSheet(`
@@ -3763,6 +3936,7 @@
           <div><label class="text-xs fw-600 text-sec">Sleep (hours)</label><input id="hgSleep" type="number" step="0.5" class="input-glass mt-1" value="${h.sleepGoal}" min="4" max="12" /></div>
           <div><label class="text-xs fw-600 text-sec">Daily steps</label><input id="hgSteps" type="number" step="500" class="input-glass mt-1" value="${h.stepsGoal}" min="1000" /></div>
           <div><label class="text-xs fw-600 text-sec">Workouts / wk</label><input id="hgWork" type="number" class="input-glass mt-1" value="${h.workoutGoal}" min="1" max="14" /></div>
+          <div style="grid-column:1/-1;"><label class="text-xs fw-600 text-sec">Daily calories goal (kcal)</label><input id="hgCal" type="number" step="50" class="input-glass mt-1" value="${h.calorieGoal || 2000}" min="800" max="6000" /></div>
         </div>
         <button type="button" class="btn-dark mt-3" id="saveHealthGoalsBtn" style="width:100%;">Save goals</button>
       `);
@@ -3772,6 +3946,7 @@
         h.sleepGoal = Math.max(4, Math.min(12, Number(document.getElementById('hgSleep').value) || 8));
         h.stepsGoal = Math.max(500, Number(document.getElementById('hgSteps').value) || 8000);
         h.workoutGoal = Math.max(1, Math.min(14, Number(document.getElementById('hgWork').value) || 3));
+        h.calorieGoal = Math.max(800, Math.min(6000, Number(document.getElementById('hgCal').value) || 2000));
         saveState(); playSound('habit'); closeSheet(); renderHealth(el); showToast('Health goals updated');
       });
     });
