@@ -1250,7 +1250,9 @@
     'rotate-cw': '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     'cloud': '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
     'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
-    'github': '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>'
+    'github': '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>',
+    'activity': '<path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/>',
+    'smartphone': '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>'
   };
 
   function ico(name, size = 16, strokeWidth = 2, extraStyle = '') {
@@ -1302,7 +1304,8 @@
       onboarded: false,
       freshStartV4: true,
       name: '',
-      word: 'Bloom',
+      word: 'Healthy',
+      healthGoalV5: true,
       currency: '₹',
       scene: 'night',
       activeTab: 'today',
@@ -1327,7 +1330,10 @@
         selectedDuration: '30 min',
         workouts: [],
         weeklySleep: [0, 0, 0, 0, 0, 0, 0],
-        weeklyWater: [0, 0, 0, 0, 0, 0, 0]
+        weeklyWater: [0, 0, 0, 0, 0, 0, 0],
+        autoSync: true,
+        syncSource: '',
+        lastHealthSync: ''
       },
       finances: {
         monthIdx: now.getMonth(),
@@ -1343,7 +1349,7 @@
         selectedDay: Math.min(28, now.getDate()),
         events: {}
       },
-      goals: [],
+      goals: [{ id: 'g_main_health', title: 'Being healthy in 2027', pillar: 'Main Goal', progress: 0, color: 'mint', isMain: true, autoHealth: true }],
       content: [],
       vision: [],
       dots: {},
@@ -1369,13 +1375,23 @@
           return makeFreshState();
         }
         const base = makeFreshState();
-        return Object.assign({}, base, parsed, {
+        const merged = Object.assign({}, base, parsed, {
           prefs: Object.assign({}, base.prefs, parsed.prefs || {}),
           health: Object.assign({}, base.health, parsed.health || {}),
           finances: Object.assign({}, base.finances, parsed.finances || {}),
           calendar: Object.assign({}, base.calendar, parsed.calendar || {}),
           reset: Object.assign({}, base.reset, parsed.reset || {})
         });
+        if (!Array.isArray(merged.goals)) merged.goals = [];
+        if (!merged.goals.some(g => g.isMain || g.autoHealth || g.id === 'g_main_health')) {
+          merged.goals.unshift({ id: 'g_main_health', title: 'Being healthy in 2027', pillar: 'Main Goal', progress: 0, color: 'mint', isMain: true, autoHealth: true });
+        }
+        if (!parsed.healthGoalV5) {
+          if (!merged.word || merged.word === 'Bloom') merged.word = 'Healthy';
+          merged.health.autoSync = true;
+          merged.healthGoalV5 = true;
+        }
+        return merged;
       }
     } catch (e) {}
     return makeFreshState();
@@ -1678,6 +1694,250 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
     scheduleGitHubBackup(8000);
   }
+
+  /* =========================================================
+     DEVICE HEALTH AUTO-SYNC & MAIN 2027 HEALTH SCORE ENGINE
+  ========================================================= */
+  let deviceHealthStatus = {
+    mode: 'manual', // 'android' | 'motion' | 'manual'
+    connected: false,
+    label: 'Tap to connect device',
+    permDenied: false
+  };
+  let motionActive = false;
+  let lastAccelMag = 0;
+  let lastStepTs = 0;
+
+  function computeHealthScore() {
+    const h = state.health;
+    const stepsPct = Math.min(100, Math.round(((Number(h.steps) || 0) / Math.max(1, Number(h.stepsGoal) || 8000)) * 100));
+    const waterPct = Math.min(100, Math.round(((Number(h.water) || 0) / Math.max(1, Number(h.waterGoal) || 8)) * 100));
+    const sleepPct = h.sleep > 0 ? Math.min(100, Math.round(((Number(h.sleep) || 0) / Math.max(1, Number(h.sleepGoal) || 8)) * 100)) : 0;
+    const workPct = Math.min(100, Math.round(((h.workouts || []).length / Math.max(1, Number(h.workoutGoal) || 3)) * 100));
+    const overall = Math.round((stepsPct + waterPct + sleepPct + workPct) / 4);
+    const main = (state.goals || []).find(g => g.isMain || g.autoHealth || g.id === 'g_main_health');
+    if (main) main.progress = overall;
+    return { overall, stepsPct, waterPct, sleepPct, workPct };
+  }
+
+  function renderMainHealthGoalCard(compact = false) {
+    const sc = computeHealthScore();
+    const r = compact ? 24 : 30;
+    const c = 2 * Math.PI * r;
+    const off = c - (c * sc.overall / 100);
+    const sz = compact ? 62 : 76;
+    const center = sz / 2;
+    const srcTag = deviceHealthStatus.connected
+      ? `<span class="glass-pill row gap-1 text-xs fw-600" style="padding:3px 9px;color:#34d399;"><span class="live-dot" style="width:6px;height:6px;"></span>${escapeHtml(deviceHealthStatus.label)}</span>`
+      : `<span class="glass-pill text-xs fw-600" style="padding:3px 9px;color:var(--text-muted);">Main 2027 Goal</span>`;
+
+    return `
+      <div class="glass-card alive-enter" data-jump="health" style="cursor:pointer;background:linear-gradient(135deg, rgba(52,211,153,0.16), rgba(96,165,250,0.12));border-color:rgba(110,231,183,0.38);--i:1;">
+        <div class="between wrap gap-2 mb-2">
+          <div class="row gap-2">
+            <span style="font-size:${compact?16:19}px;">💚</span>
+            <div>
+              <div class="eyebrow" style="color:#34d399;letter-spacing:0.14em;">MAIN GOAL · 2027</div>
+              <div class="serif-heading" style="font-size:${compact?19:23}px;line-height:1.1;">Being healthy in 2027</div>
+            </div>
+          </div>
+          ${srcTag}
+        </div>
+        <div class="row gap-3" style="align-items:center;">
+          <div style="position:relative;width:${sz}px;height:${sz}px;flex-shrink:0;">
+            <svg width="${sz}" height="${sz}" viewBox="0 0 ${sz} ${sz}">
+              <circle cx="${center}" cy="${center}" r="${r}" fill="none" stroke="rgba(120,132,172,0.24)" stroke-width="${compact?6:7}"/>
+              <circle cx="${center}" cy="${center}" r="${r}" fill="none" stroke="#34d399" stroke-width="${compact?6:7}"
+                stroke-dasharray="${c}" stroke-dashoffset="${off}" stroke-linecap="round"
+                transform="rotate(-90 ${center} ${center})" style="transition:stroke-dashoffset 0.55s var(--smooth-ease);"/>
+            </svg>
+            <div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;">
+              <span class="pixel-num" style="font-size:${compact?14:17}px;line-height:1;">${sc.overall}%</span>
+            </div>
+          </div>
+          <div style="flex:1;display:grid;grid-template-columns:1fr 1fr;gap:7px 12px;">
+            ${[
+              { lbl: 'Steps', val: sc.stepsPct, col: '#34d399' },
+              { lbl: 'Water', val: sc.waterPct, col: '#38bdf8' },
+              { lbl: 'Sleep', val: sc.sleepPct, col: '#a78bfa' },
+              { lbl: 'Workouts', val: sc.workPct, col: '#fbbf24' }
+            ].map(p => `
+              <div>
+                <div class="between text-xs fw-600" style="margin-bottom:3px;font-size:10.5px;">
+                  <span style="color:var(--text-sec);">${p.lbl}</span>
+                  <span>${p.val}%</span>
+                </div>
+                <div style="height:5px;border-radius:999px;background:rgba(120,132,172,0.22);overflow:hidden;">
+                  <div style="height:100%;width:${p.val}%;border-radius:999px;background:${p.col};transition:width 0.45s var(--smooth-ease);"></div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function applyAutoSteps(steps, source) {
+    const val = Math.max(0, Math.round(Number(steps) || 0));
+    state.health.steps = val;
+    state.health.syncSource = source || 'Device Sensor';
+    state.health.lastHealthSync = new Date().toISOString();
+    computeHealthScore();
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+    scheduleGitHubBackup(15000);
+    // Live update visible UI without disrupting sliders/inputs
+    const stepValEl = document.getElementById('healthStepsVal');
+    if (stepValEl) stepValEl.textContent = val.toLocaleString();
+    const stepRing = document.getElementById('healthStepsRing');
+    if (stepRing) {
+      const pct = Math.min(100, (val / Math.max(1, state.health.stepsGoal)) * 100);
+      const stepC = 2 * Math.PI * 40;
+      stepRing.setAttribute('stroke-dashoffset', String(stepC - stepC * pct / 100));
+    }
+    const syncEl = document.getElementById('deviceSyncLabel');
+    if (syncEl) syncEl.textContent = `${deviceHealthStatus.label} · ${val.toLocaleString()} steps`;
+  }
+
+  window.__onBloomDeviceSteps = function(steps, source) {
+    deviceHealthStatus = {
+      mode: 'android',
+      connected: true,
+      label: source || 'Android Step Sensor',
+      permDenied: false
+    };
+    applyAutoSteps(steps, source || 'Android Step Sensor');
+  };
+
+  window.__onBloomStepPerm = function(granted) {
+    if (!granted) {
+      deviceHealthStatus = {
+        mode: 'android',
+        connected: false,
+        label: 'Permission denied — allow Physical activity',
+        permDenied: true
+      };
+      showToast('Allow Physical activity to auto-count steps');
+      if (state.activeTab === 'health') render();
+    }
+  };
+
+  function startMotionPedometer() {
+    if (motionActive) return true;
+    const handler = (e) => {
+      const acc = e.accelerationIncludingGravity || e.acceleration;
+      if (!acc) return;
+      const mag = Math.sqrt((acc.x || 0) ** 2 + (acc.y || 0) ** 2 + (acc.z || 0) ** 2);
+      const delta = mag - lastAccelMag;
+      lastAccelMag = mag;
+      const now = Date.now();
+      if (delta > 3.2 && now - lastStepTs > 320) {
+        lastStepTs = now;
+        applyAutoSteps((Number(state.health.steps) || 0) + 1, 'Motion Pedometer');
+      }
+    };
+    window.addEventListener('devicemotion', handler, { passive: true });
+    motionActive = true;
+    deviceHealthStatus = { mode: 'motion', connected: true, label: 'Motion Pedometer', permDenied: false };
+    state.health.syncSource = 'Motion Pedometer';
+    saveState();
+    return true;
+  }
+
+  async function connectDeviceHealth(userTriggered = false) {
+    // 1. Prefer native Android hardware step counter bridge inside APK
+    if (window.BloomHealthBridge) {
+      try {
+        const avail = window.BloomHealthBridge.isAvailable();
+        if (avail) {
+          const hasPerm = window.BloomHealthBridge.hasPermission();
+          if (hasPerm) {
+            window.BloomHealthBridge.start();
+            const liveSteps = window.BloomHealthBridge.getTodaySteps();
+            deviceHealthStatus = { mode: 'android', connected: true, label: 'Android Step Sensor', permDenied: false };
+            if (liveSteps >= 0) applyAutoSteps(liveSteps, 'Android Step Sensor');
+            if (userTriggered) { playSound('habit'); showToast('Device Step Sensor connected! 👟'); }
+            return true;
+          } else if (userTriggered) {
+            window.BloomHealthBridge.requestPermission();
+            return false;
+          } else {
+            deviceHealthStatus = { mode: 'android', connected: false, label: 'Permission needed', permDenied: false };
+            return false;
+          }
+        }
+      } catch (e) {}
+    }
+
+    // 2. Fallback: Web DeviceMotion pedometer (mobile browser)
+    if (!userTriggered) return false;
+    if (typeof DeviceMotionEvent !== 'undefined') {
+      try {
+        if (typeof DeviceMotionEvent.requestPermission === 'function') {
+          const res = await DeviceMotionEvent.requestPermission();
+          if (res !== 'granted') {
+            deviceHealthStatus = { mode: 'motion', connected: false, label: 'Motion permission denied', permDenied: true };
+            showToast('Motion permission denied');
+            return false;
+          }
+        }
+        startMotionPedometer();
+        playSound('habit');
+        showToast('Motion pedometer active! Keep phone with you');
+        return true;
+      } catch (e) {
+        deviceHealthStatus = { mode: 'manual', connected: false, label: 'Manual / Import file', permDenied: false };
+        showToast('Use CSV/JSON import or log manually on desktop');
+        return false;
+      }
+    }
+    showToast('Motion sensor unavailable — import CSV/JSON or log manually');
+    return false;
+  }
+
+  function importHealthFileText(name, text) {
+    let imported = 0;
+    const trimmed = String(text || '').trim();
+    if (!trimmed) return 0;
+
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      const obj = JSON.parse(trimmed);
+      const flat = Array.isArray(obj) ? obj[obj.length - 1] : obj;
+      if (flat && typeof flat === 'object') {
+        const s = flat.steps ?? flat.stepCount ?? flat.dailySteps;
+        const sl = flat.sleep ?? flat.sleepHours ?? flat.sleep_hours;
+        const wt = flat.water ?? flat.waterGlasses ?? flat.hydration;
+        if (s != null && !isNaN(Number(s))) { state.health.steps = Math.round(Number(s)); imported++; }
+        if (sl != null && !isNaN(Number(sl))) { state.health.sleep = Math.round(Number(sl) * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
+        if (wt != null && !isNaN(Number(wt))) { state.health.water = Math.round(Number(wt)); state.health.weeklyWater[6] = state.health.water; imported++; }
+      }
+    } else {
+      // Parse CSV (Google Fit / Health Connect / Samsung Health style headers)
+      const lines = trimmed.split(/\r?\n/).filter(Boolean);
+      if (lines.length >= 2) {
+        const headers = lines[0].toLowerCase().split(',').map(x => x.trim().replace(/^"|"$/g, ''));
+        const lastRow = lines[lines.length - 1].split(',').map(x => x.trim().replace(/^"|"$/g, ''));
+        headers.forEach((hd, i) => {
+          const val = parseFloat(lastRow[i]);
+          if (isNaN(val)) return;
+          if (hd.includes('step')) { state.health.steps = Math.round(val); imported++; }
+          else if (hd.includes('sleep') && hd.includes('min')) { state.health.sleep = Math.round((val / 60) * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
+          else if (hd.includes('sleep')) { state.health.sleep = Math.round(val * 2) / 2; state.health.weeklySleep[6] = state.health.sleep; imported++; }
+          else if (hd.includes('water') || hd.includes('hydrat')) { state.health.water = Math.round(val); state.health.weeklyWater[6] = state.health.water; imported++; }
+        });
+      }
+    }
+
+    if (imported > 0) {
+      state.health.syncSource = `Imported: ${name.slice(0, 24)}`;
+      state.health.lastHealthSync = new Date().toISOString();
+      deviceHealthStatus = { mode: 'manual', connected: true, label: 'Health file synced', permDenied: false };
+      computeHealthScore();
+      saveState();
+    }
+    return imported;
+  }
+
 
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -2957,6 +3217,9 @@
         </div>
       </section>
 
+      <!-- Main 2027 Goal Banner -->
+      <section>${renderMainHealthGoalCard(true)}</section>
+
       <!-- Quick Glance Mini Row -->
       <section class="bento-3 alive-enter" style="--i:2;">
         <div class="glass-card between" style="cursor:pointer;" data-jump="health">
@@ -3179,6 +3442,32 @@
         </div>
       </div>
 
+      <div class="alive-enter" style="--i:0;">${renderMainHealthGoalCard(true)}</div>
+
+      <!-- Device Health Auto-Sync Card -->
+      <div class="glass-card between wrap gap-2 alive-enter" style="padding:13px 16px;--i:1;">
+        <div class="row gap-2">
+          <div style="width:36px;height:36px;border-radius:12px;background:rgba(52,211,153,0.18);display:flex;align-items:center;justify-content:center;color:#34d399;flex-shrink:0;">
+            ${ico('smartphone', 18)}
+          </div>
+          <div>
+            <div class="text-sm fw-600">Device Health Auto-Sync</div>
+            <div class="text-xs text-muted" id="deviceSyncLabel">
+              ${deviceHealthStatus.connected ? `${escapeHtml(deviceHealthStatus.label)} · live` : (state.health.syncSource ? `${escapeHtml(state.health.syncSource)}` : 'Connect phone step sensor or import Health Connect / Google Fit CSV')}
+            </div>
+          </div>
+        </div>
+        <div class="row wrap gap-2">
+          <button type="button" class="btn-dark" id="connectDeviceHealthBtn" style="padding:7px 13px;font-size:12px;">
+            ${ico('activity', 13)} ${deviceHealthStatus.connected ? 'Sync now' : 'Auto-sync steps'}
+          </button>
+          <label class="btn-soft" style="cursor:pointer;padding:7px 12px;font-size:12px;">
+            ${ico('upload', 13)} Import CSV/JSON
+            <input type="file" id="importHealthFile" accept=".csv,.json,text/csv,application/json" class="hidden" />
+          </label>
+        </div>
+      </div>
+
       <div class="bento-3 alive-enter" style="--i:1;">
         <!-- Animated Sloshing Water Glass -->
         <div class="glass-card" style="display:flex; flex-direction:column; justify-content:space-between;">
@@ -3291,12 +3580,12 @@
             <div style="position:relative; width:112px; height:112px; flex-shrink:0;">
               <svg viewBox="0 0 100 100" width="112" height="112">
                 <circle cx="50" cy="50" r="${stepR}" fill="none" stroke="rgba(120,132,172,0.22)" stroke-width="9"/>
-                <circle cx="50" cy="50" r="${stepR}" fill="none" stroke="${stepsPct>=100?'#34d399':'var(--accent-dark)'}" stroke-width="9"
+                <circle id="healthStepsRing" cx="50" cy="50" r="${stepR}" fill="none" stroke="${stepsPct>=100?'#34d399':'var(--accent-dark)'}" stroke-width="9"
                   stroke-dasharray="${stepC}" stroke-dashoffset="${stepOffset}" stroke-linecap="round"
                   transform="rotate(-90 50 50)" style="transition:stroke-dashoffset 0.45s var(--smooth-ease),stroke 0.3s ease;"/>
               </svg>
               <div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;">
-                <span class="pixel-num" style="font-size:19px;">${h.steps.toLocaleString()}</span>
+                <span id="healthStepsVal" class="pixel-num" style="font-size:19px;">${h.steps.toLocaleString()}</span>
                 <span style="font-size:10px;color:var(--text-muted);">of ${h.stepsGoal.toLocaleString()}</span>
               </div>
             </div>
@@ -3435,6 +3724,33 @@
       h.workouts = h.workouts.filter(w => w.id !== b.dataset.delWk);
       saveState(); playSound('undo'); renderHealth(el);
     }));
+    const connHealthBtn = document.getElementById('connectDeviceHealthBtn');
+    if (connHealthBtn) connHealthBtn.addEventListener('click', async () => {
+      await connectDeviceHealth(true);
+      renderHealth(el);
+    });
+    const impHealthInput = document.getElementById('importHealthFile');
+    if (impHealthInput) impHealthInput.addEventListener('change', (e) => {
+      const file = e.target.files?.[0]; if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const n = importHealthFileText(file.name, String(reader.result));
+          if (n > 0) {
+            playSound('celebrate');
+            showToast(`Imported ${n} health metric${n===1?'':'s'} from ${file.name}`);
+            renderHealth(el);
+          } else {
+            showToast('No steps, sleep, or water columns found');
+          }
+        } catch (err) {
+          showToast('Could not parse health file');
+        }
+      };
+      reader.readAsText(file);
+    });
+    el.querySelectorAll('[data-jump]').forEach(c => c.addEventListener('click', () => {}));
+
     const editGoalsBtn = document.getElementById('editHealthGoalsBtn');
     if (editGoalsBtn) editGoalsBtn.addEventListener('click', () => {
       openSheet(`
@@ -4017,8 +4333,10 @@
         </div>
         <button type="button" class="btn-dark" id="addGoalBtn">${ico('plus', 14)} Add goal</button>
       </div>
-      <div class="bento-2 alive-enter" style="--i:1;">
-        ${state.goals.length ? state.goals.map(g => `
+      ${renderMainHealthGoalCard(false)}
+
+      <div class="bento-2 alive-enter" style="--i:2;">
+        ${state.goals.filter(g => !g.isMain && !g.autoHealth).length ? state.goals.filter(g => !g.isMain && !g.autoHealth).map(g => `
           <div class="glass-card" id="goalCard-${g.id}">
             <div class="between mb-2">
               <span class="glass-pill text-xs fw-600" style="padding:4px 10px;">${escapeHtml(g.pillar)}</span>
@@ -4034,7 +4352,7 @@
             </div>
             <input type="range" class="bloom-range" min="0" max="100" step="5" value="${g.progress}" data-goal-range="${g.id}" aria-label="${escapeHtml(g.title)} progress" />
           </div>
-        `).join('') : `<div class="glass-card" style="grid-column:1/-1;text-align:center;padding:30px 14px;"><div style="font-size:28px;margin-bottom:6px;">🎯</div><div class="fw-600" style="margin-bottom:4px;">No 2027 goals yet</div><div class="text-xs text-muted">Tap <strong>+ Add goal</strong> above to set your first milestone.</div></div>`}
+        `).join('') : `<div class="glass-card" style="grid-column:1/-1;text-align:center;padding:30px 14px;"><div style="font-size:28px;margin-bottom:6px;">🎯</div><div class="fw-600" style="margin-bottom:4px;">No extra goals yet</div><div class="text-xs text-muted">Your main goal is tracked above. Tap <strong>+ Add goal</strong> to add more milestones.</div></div>`}
       </div>
     `;
 
@@ -4067,6 +4385,7 @@
       state.goals = state.goals.filter(x => x.id !== b.dataset.delGoal);
       saveState(); playSound('undo'); renderGoals(el);
     }));
+    el.querySelectorAll('[data-jump]').forEach(c => c.addEventListener('click', () => switchTab(c.dataset.jump)));
     document.getElementById('addGoalBtn').addEventListener('click', () => {
       openSheet(`
         <div class="between mb-3">
@@ -4638,7 +4957,7 @@
         </div>
         <div>
           <label class="text-xs fw-600 text-sec" for="obWord">Word for 2027</label>
-          <input id="obWord" class="input-glass mt-1" placeholder="e.g. Bloom, Calm, Focus, Strong" value="${escapeHtml(state.word)}" />
+          <input id="obWord" class="input-glass mt-1" placeholder="e.g. Healthy, Strong, Calm, Bloom" value="${escapeHtml(state.word)}" />
         </div>
         <div>
           <div class="text-xs fw-600 text-sec mb-1">Currency</div>
@@ -4675,6 +4994,7 @@
      MAIN RENDER & LIVE CLOCK TICKER
   ========================================================= */
   function render() {
+    computeHealthScore();
     if (state.prefs.autoScene) state.scene = detectTimeScene();
     applyScene(state.scene);
     renderSidebar();
@@ -4708,6 +5028,7 @@
 
   render();
   syncMotionClass();
+  connectDeviceHealth(false);
   if (!state.onboarded) {
     setTimeout(openWelcomeSheet, 280);
   }
