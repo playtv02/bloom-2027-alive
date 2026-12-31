@@ -2579,8 +2579,8 @@
           <div class="greeting-cluster">
             ${renderBloomFlower(pct)}
             <div>
-              <h1 class="greeting-title">${getGreeting()}<br/>${escapeHtml(state.name)}</h1>
-              <div class="text-sm text-sec" style="font-weight:500;">My word for 2027 is <em style="font-family:var(--font-serif); font-size:17px; color:var(--text-primary);">${escapeHtml(state.word)}</em> · <span style="opacity:0.85;">${pct}% bloomed today</span></div>
+              <h1 class="greeting-title">${getGreeting()}<br/>${escapeHtml(state.name || 'Friend')}</h1>
+              <div class="text-sm text-sec" style="font-weight:500;">My word for 2027 is <em style="font-family:var(--font-serif); font-size:17px; color:var(--text-primary);">${escapeHtml(state.word)}</em> · <span style="opacity:0.85;">${total ? pct + '% bloomed today' : 'ready to begin'}</span></div>
             </div>
           </div>
 
@@ -2618,7 +2618,7 @@
         <div class="between mb-3 wrap gap-2">
           <div>
             <div class="serif-heading" style="font-size:22px;">Today's habits</div>
-            <div class="text-xs text-muted mt-1">Every tick blooms your day · ${doneCount} of ${total} done</div>
+            <div class="text-xs text-muted mt-1">${total ? `Every tick blooms your day · ${doneCount} of ${total} done` : 'Start fresh — add the habits you want to build'}</div>
           </div>
           <div class="row gap-2">
             <div class="filter-track" role="tablist" aria-label="Filter habits">
@@ -2650,7 +2650,12 @@
             </div>
           `).join('') : `
             <div style="grid-column:1/-1; text-align:center; padding:26px 12px;" class="text-sm text-sec">
-              ${state.habitFilter === 'todo' ? 'All caught up for today! Full bloom ✨' : 'No completed habits yet — tap a card to begin.'}
+              ${!total ? `
+                <div style="font-size:28px;margin-bottom:6px;">🌱</div>
+                <div class="fw-600" style="color:var(--text-primary);margin-bottom:4px;">Blank canvas ready</div>
+                <div class="text-xs text-muted mb-3">Tap below to add your own daily habits.</div>
+                <button type="button" class="btn-dark" id="emptyAddHabitBtn">${ico('plus', 14)} Add your first habit</button>
+              ` : state.habitFilter === 'todo' ? 'All caught up for today! Full bloom ✨' : 'No completed habits yet — tap a card to begin.'}
             </div>
           `}
         </div>
@@ -2671,7 +2676,7 @@
           <div>
             <div class="eyebrow">Savings Jar</div>
             <div class="pixel-num" style="font-size:23px; margin-top:4px;">${formatMoney(state.finances.jarCurrent)}</div>
-            <div class="text-xs text-sec mt-1">${Math.min(100, Math.round((state.finances.jarCurrent / Math.max(1, state.finances.jarGoal)) * 100))}% of ${formatMoney(state.finances.jarGoal)} goal</div>
+            <div class="text-xs text-sec mt-1">${state.finances.jarGoal > 0 ? `${Math.min(100, Math.round((state.finances.jarCurrent / state.finances.jarGoal) * 100))}% of ${formatMoney(state.finances.jarGoal)} goal` : 'Tap to set your savings goal'}</div>
           </div>
           <div style="font-size:30px;">🫙</div>
         </div>
@@ -2872,7 +2877,10 @@
           <div class="eyebrow">${formatDateEyebrow()}</div>
           <h1 class="serif-heading" style="font-size:34px; margin:2px 0 0;">Health</h1>
         </div>
-        <div class="pixel-num" style="font-size:24px;">${h.workouts.length}/${h.workoutGoal} workouts</div>
+        <div class="row gap-2">
+          <div class="pixel-num" style="font-size:22px;">${h.workouts.length}/${h.workoutGoal} workouts</div>
+          <button type="button" class="btn-soft" id="editHealthGoalsBtn" style="padding:6px 11px;font-size:11.5px;">${ico('edit', 12)} Goals</button>
+        </div>
       </div>
 
       <div class="bento-3 alive-enter" style="--i:1;">
@@ -3714,7 +3722,7 @@
         <button type="button" class="btn-dark" id="addGoalBtn">${ico('plus', 14)} Add goal</button>
       </div>
       <div class="bento-2 alive-enter" style="--i:1;">
-        ${state.goals.map(g => `
+        ${state.goals.length ? state.goals.map(g => `
           <div class="glass-card" id="goalCard-${g.id}">
             <div class="between mb-2">
               <span class="glass-pill text-xs fw-600" style="padding:4px 10px;">${escapeHtml(g.pillar)}</span>
@@ -3730,7 +3738,7 @@
             </div>
             <input type="range" class="bloom-range" min="0" max="100" step="5" value="${g.progress}" data-goal-range="${g.id}" aria-label="${escapeHtml(g.title)} progress" />
           </div>
-        `).join('')}
+        `).join('') : `<div class="glass-card" style="grid-column:1/-1;text-align:center;padding:30px 14px;"><div style="font-size:28px;margin-bottom:6px;">🎯</div><div class="fw-600" style="margin-bottom:4px;">No 2027 goals yet</div><div class="text-xs text-muted">Tap <strong>+ Add goal</strong> above to set your first milestone.</div></div>`}
       </div>
     `;
 
