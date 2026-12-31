@@ -1247,7 +1247,10 @@
     'shuffle': '<path d="M2 18h1.4c1.3 0 2.5-.6 3.3-1.7l6.1-8.6c.7-1.1 2-1.7 3.3-1.7H22M18 2l4 4-4 4M2 6h1.9c1.5 0 2.9.9 3.6 2.2M22 18h-5.9c-1.3 0-2.6-.7-3.3-1.8l-.5-.8M18 14l4 4-4 4"/>',
     'timer': '<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>',
     'flame': '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.072-2.143-.224-4.054 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.153.433-2.294 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
-    'rotate-cw': '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>'
+    'rotate-cw': '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+    'cloud': '<path d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"/>',
+    'refresh-cw': '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+    'github': '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>'
   };
 
   function ico(name, size = 16, strokeWidth = 2, extraStyle = '') {
@@ -1379,8 +1382,301 @@
   }
 
   let state = loadState();
+  const GH_BACKUP_KEY = 'bloom_2027_github_backup_cfg_v1';
+  const GH_BACKUP_FILE = 'bloom-2027-backup.json';
+
+  function loadGhCfg() {
+    try {
+      const raw = localStorage.getItem(GH_BACKUP_KEY);
+      if (raw) {
+        return Object.assign({
+          enabled: false,
+          mode: 'gist', // 'gist' | 'repo'
+          token: '',
+          gistId: '',
+          repo: '',
+          path: GH_BACKUP_FILE,
+          branch: 'main',
+          lastSyncedAt: '',
+          lastStatus: 'Not configured'
+        }, JSON.parse(raw));
+      }
+    } catch (e) {}
+    return {
+      enabled: false,
+      mode: 'gist',
+      token: '',
+      gistId: '',
+      repo: '',
+      path: GH_BACKUP_FILE,
+      branch: 'main',
+      lastSyncedAt: '',
+      lastStatus: 'Not configured'
+    };
+  }
+
+  let ghCfg = loadGhCfg();
+  let ghBackupTimer = null;
+  let ghSyncing = false;
+  let ghPending = false;
+
+  function saveGhCfg() {
+    try { localStorage.setItem(GH_BACKUP_KEY, JSON.stringify(ghCfg)); } catch (e) {}
+  }
+
+  function utf8ToB64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function b64ToUtf8(b64) {
+    const clean = String(b64 || '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new TextDecoder().decode(bytes);
+  }
+
+  function buildBackupPayload() {
+    // Strictly exports planner state only (ghCfg/token lives separately and is never uploaded!)
+    return JSON.stringify({
+      app: 'bloom-2027',
+      schema: 4,
+      backedUpAt: new Date().toISOString(),
+      data: state
+    }, null, 2);
+  }
+
+  function updateGhStatusUI(msg, tone = 'muted') {
+    ghCfg.lastStatus = msg;
+    const el = document.getElementById('ghSyncStatusText');
+    const dot = document.getElementById('ghSyncDot');
+    if (el) {
+      el.textContent = msg;
+      el.style.color = tone === 'ok' ? '#34d399' : tone === 'err' ? '#fb7185' : tone === 'busy' ? '#60a5fa' : 'var(--text-muted)';
+    }
+    if (dot) {
+      dot.style.background = tone === 'ok' ? '#34d399' : tone === 'err' ? '#fb7185' : tone === 'busy' ? '#60a5fa' : '#94a3b8';
+    }
+  }
+
+  function ghHeaders() {
+    return {
+      'Authorization': `Bearer ${ghCfg.token.trim()}`,
+      'Accept': 'application/vnd.github+json',
+      'X-GitHub-Api-Version': '2022-11-28',
+      'Content-Type': 'application/json'
+    };
+  }
+
+  async function runGitHubBackup(manual = false) {
+    if (!ghCfg.token || !ghCfg.token.trim()) {
+      if (manual) showToast('Add your GitHub token first');
+      return false;
+    }
+    if (ghCfg.mode === 'repo' && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test((ghCfg.repo || '').trim())) {
+      updateGhStatusUI('Invalid repo format (use owner/repo)', 'err');
+      if (manual) showToast('Use owner/repo format');
+      return false;
+    }
+    if (!navigator.onLine) {
+      ghPending = true;
+      updateGhStatusUI('Offline — will auto-sync when online', 'muted');
+      if (manual) showToast('Offline — queued for backup');
+      return false;
+    }
+    if (ghSyncing) { ghPending = true; return false; }
+
+    ghSyncing = true;
+    ghPending = false;
+    updateGhStatusUI('Syncing to GitHub…', 'busy');
+    const payload = buildBackupPayload();
+
+    try {
+      if (ghCfg.mode === 'gist') {
+        const body = {
+          description: 'Bloom 2027 — Automatic private backup',
+          public: false,
+          files: {
+            [GH_BACKUP_FILE]: { content: payload }
+          }
+        };
+        let res;
+        if (ghCfg.gistId && ghCfg.gistId.trim()) {
+          res = await fetch(`https://api.github.com/gists/${encodeURIComponent(ghCfg.gistId.trim())}`, {
+            method: 'PATCH',
+            headers: ghHeaders(),
+            body: JSON.stringify(body)
+          });
+        } else {
+          res = await fetch('https://api.github.com/gists', {
+            method: 'POST',
+            headers: ghHeaders(),
+            body: JSON.stringify(body)
+          });
+        }
+        if (!res.ok) {
+          const errTxt = await res.text().catch(() => '');
+          throw new Error(`HTTP ${res.status}${errTxt.includes('Bad credentials') ? ' (Invalid token)' : ''}`);
+        }
+        const json = await res.json();
+        if (json && json.id) ghCfg.gistId = json.id;
+      } else {
+        const repo = ghCfg.repo.trim();
+        const path = (ghCfg.path || GH_BACKUP_FILE).trim().replace(/^\/+/, '');
+        const branch = (ghCfg.branch || 'main').trim();
+        const apiUrl = `https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}`;
+
+        let sha = null;
+        const getRes = await fetch(`${apiUrl}?ref=${encodeURIComponent(branch)}`, { headers: ghHeaders() });
+        if (getRes.ok) {
+          const meta = await getRes.json();
+          sha = meta.sha || null;
+        } else if (getRes.status !== 404) {
+          throw new Error(`Read failed (HTTP ${getRes.status})`);
+        }
+
+        const putBody = {
+          message: `chore(backup): Bloom 2027 auto-backup ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`,
+          content: utf8ToB64(payload),
+          branch
+        };
+        if (sha) putBody.sha = sha;
+
+        const putRes = await fetch(apiUrl, {
+          method: 'PUT',
+          headers: ghHeaders(),
+          body: JSON.stringify(putBody)
+        });
+        if (!putRes.ok) {
+          const errTxt = await putRes.text().catch(() => '');
+          throw new Error(`HTTP ${putRes.status}${errTxt.includes('Bad credentials') ? ' (Invalid token)' : ''}`);
+        }
+      }
+
+      ghCfg.lastSyncedAt = new Date().toISOString();
+      const timeLbl = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      saveGhCfg();
+      updateGhStatusUI(`Synced · ${timeLbl}`, 'ok');
+      if (manual) {
+        playSound('habit');
+        showToast('Backed up to GitHub! ☁️');
+      }
+      return true;
+    } catch (err) {
+      ghPending = true;
+      const msg = err && err.message ? err.message : 'Network error';
+      updateGhStatusUI(`Sync failed: ${msg}`, 'err');
+      saveGhCfg();
+      if (manual) showToast(`Backup failed: ${msg}`);
+      return false;
+    } finally {
+      ghSyncing = false;
+      if (ghPending && navigator.onLine && ghCfg.enabled && ghCfg.token) {
+        scheduleGitHubBackup(15000);
+      }
+    }
+  }
+
+  async function restoreFromGitHub() {
+    if (!ghCfg.token || !ghCfg.token.trim()) {
+      showToast('Add your GitHub token first');
+      return false;
+    }
+    updateGhStatusUI('Fetching latest backup…', 'busy');
+    try {
+      let rawJson = null;
+      if (ghCfg.mode === 'gist') {
+        if (!ghCfg.gistId || !ghCfg.gistId.trim()) throw new Error('No Gist ID saved yet');
+        const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(ghCfg.gistId.trim())}`, {
+          headers: ghHeaders()
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        const fileObj = json.files && (json.files[GH_BACKUP_FILE] || Object.values(json.files)[0]);
+        if (!fileObj) throw new Error('Backup file not found in Gist');
+        if (fileObj.truncated && fileObj.raw_url) {
+          const r2 = await fetch(fileObj.raw_url);
+          rawJson = await r2.text();
+        } else {
+          rawJson = fileObj.content;
+        }
+      } else {
+        const repo = (ghCfg.repo || '').trim();
+        const path = (ghCfg.path || GH_BACKUP_FILE).trim().replace(/^\/+/, '');
+        const branch = (ghCfg.branch || 'main').trim();
+        if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error('Invalid owner/repo');
+        const apiUrl = `https://api.github.com/repos/${repo}/contents/${path.split('/').map(encodeURIComponent).join('/')}?ref=${encodeURIComponent(branch)}`;
+        const res = await fetch(apiUrl, { headers: ghHeaders() });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const json = await res.json();
+        rawJson = b64ToUtf8(json.content);
+      }
+
+      const parsedWrapper = JSON.parse(rawJson);
+      const parsed = parsedWrapper && parsedWrapper.data ? parsedWrapper.data : parsedWrapper;
+      if (!parsed || typeof parsed !== 'object') throw new Error('Invalid backup data');
+
+      const base = makeFreshState();
+      state = Object.assign({}, base, parsed, {
+        onboarded: true,
+        freshStartV4: true,
+        prefs: Object.assign({}, base.prefs, parsed.prefs || {}),
+        health: Object.assign({}, base.health, parsed.health || {}),
+        finances: Object.assign({}, base.finances, parsed.finances || {}),
+        calendar: Object.assign({}, base.calendar, parsed.calendar || {}),
+        reset: Object.assign({}, base.reset, parsed.reset || {})
+      });
+      try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+      ghCfg.lastSyncedAt = new Date().toISOString();
+      const timeLbl = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      saveGhCfg();
+      updateGhStatusUI(`Restored · ${timeLbl}`, 'ok');
+      applyScene(state.scene);
+      render();
+      playSound('celebrate');
+      showToast('Restored from GitHub! ✨');
+      return true;
+    } catch (err) {
+      const msg = err && err.message ? err.message : 'Restore error';
+      updateGhStatusUI(`Restore failed: ${msg}`, 'err');
+      showToast(`Restore failed: ${msg}`);
+      return false;
+    }
+  }
+
+  function scheduleGitHubBackup(delayMs = 8000) {
+    if (!ghCfg.enabled || !ghCfg.token || !ghCfg.token.trim()) return;
+    ghPending = true;
+    clearTimeout(ghBackupTimer);
+    if (!navigator.onLine) {
+      updateGhStatusUI('Offline — queued for auto-sync', 'muted');
+      return;
+    }
+    updateGhStatusUI('Changes pending · auto-syncing…', 'busy');
+    ghBackupTimer = setTimeout(() => {
+      runGitHubBackup(false);
+    }, delayMs);
+  }
+
+  window.addEventListener('online', () => {
+    if (ghPending && ghCfg.enabled && ghCfg.token) runGitHubBackup(false);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && ghPending && ghCfg.enabled && ghCfg.token && navigator.onLine) {
+      clearTimeout(ghBackupTimer);
+      runGitHubBackup(false);
+    }
+  });
+
   function saveState() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+    scheduleGitHubBackup(8000);
   }
 
   const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
@@ -4093,7 +4389,76 @@
         </div>
       </div>
 
-      <div class="glass-card between wrap gap-2 alive-enter" style="--i:2;">
+      <div class="glass-card alive-enter" style="--i:2;">
+        <div class="between wrap gap-2 mb-3">
+          <div class="row gap-2">
+            ${ico('github', 19)}
+            <div>
+              <div class="serif-heading" style="font-size:20px;line-height:1.1;">GitHub Auto-Backup</div>
+              <div class="text-xs text-muted mt-1">Auto-saves every change privately · token stays only on this device</div>
+            </div>
+          </div>
+          <div class="row gap-2">
+            <span class="glass-pill row gap-1 text-xs fw-600" style="padding:5px 10px;">
+              <span id="ghSyncDot" style="width:7px;height:7px;border-radius:999px;background:${ghCfg.token && ghCfg.enabled ? (ghCfg.lastSyncedAt ? '#34d399' : '#60a5fa') : '#94a3b8'};display:inline-block;"></span>
+              <span id="ghSyncStatusText" style="color:${ghCfg.token && ghCfg.enabled && ghCfg.lastSyncedAt ? '#34d399' : 'var(--text-muted)'};">${escapeHtml(ghCfg.lastStatus || (ghCfg.token && ghCfg.enabled ? 'Ready to sync' : 'Not configured'))}</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="toggle-row" style="padding-top:2px;">
+          <div>
+            <div class="text-sm fw-600">Enable automatic backup</div>
+            <div class="text-xs text-muted">Syncs 8 seconds after changes and when leaving the app</div>
+          </div>
+          <button type="button" class="switch-btn" role="switch" aria-checked="${ghCfg.enabled}" id="ghAutoToggleBtn" aria-label="Enable automatic GitHub backup"></button>
+        </div>
+
+        <div class="row gap-2 mt-3 mb-3">
+          <div class="filter-track" style="width:100%;">
+            <button type="button" class="filter-pill ${ghCfg.mode==='gist'?'active':''}" data-ghmode="gist" style="flex:1;">Secret Gist (Recommended)</button>
+            <button type="button" class="filter-pill ${ghCfg.mode==='repo'?'active':''}" data-ghmode="repo" style="flex:1;">Private Repo File</button>
+          </div>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:10px;">
+          <div>
+            <label class="text-xs fw-600 text-sec" for="ghTokenInput">GitHub Personal Access Token</label>
+            <input id="ghTokenInput" type="password" class="input-glass mt-1" placeholder="${ghCfg.mode==='gist'?'github_pat_… (needs Gists: Read & write)':'github_pat_… (needs Contents: Read & write)'}" value="${escapeHtml(ghCfg.token)}" autocomplete="off" />
+          </div>
+
+          ${ghCfg.mode === 'gist' ? `
+            <div>
+              <label class="text-xs fw-600 text-sec" for="ghGistInput">Gist ID (leave blank to auto-create a private secret gist)</label>
+              <input id="ghGistInput" class="input-glass mt-1" placeholder="Auto-created on first backup" value="${escapeHtml(ghCfg.gistId)}" autocomplete="off" />
+            </div>
+          ` : `
+            <div style="display:grid;grid-template-columns:1fr 120px;gap:8px;">
+              <div>
+                <label class="text-xs fw-600 text-sec" for="ghRepoInput">Repository (owner/repo)</label>
+                <input id="ghRepoInput" class="input-glass mt-1" placeholder="e.g. playtv02/bloom-2027" value="${escapeHtml(ghCfg.repo)}" autocomplete="off" />
+              </div>
+              <div>
+                <label class="text-xs fw-600 text-sec" for="ghBranchInput">Branch</label>
+                <input id="ghBranchInput" class="input-glass mt-1" placeholder="main" value="${escapeHtml(ghCfg.branch || 'main')}" autocomplete="off" />
+              </div>
+            </div>
+            <div>
+              <label class="text-xs fw-600 text-sec" for="ghPathInput">Backup file path</label>
+              <input id="ghPathInput" class="input-glass mt-1" placeholder="bloom-2027-backup.json" value="${escapeHtml(ghCfg.path || GH_BACKUP_FILE)}" autocomplete="off" />
+            </div>
+          `}
+
+          <div class="row wrap gap-2 mt-1">
+            <button type="button" class="btn-dark" id="ghSaveBackupBtn">${ico('cloud', 14)} Save & Backup now</button>
+            <button type="button" class="btn-soft" id="ghRestoreBtn">${ico('refresh-cw', 14)} Restore from GitHub</button>
+            ${ghCfg.token ? `<button type="button" class="btn-soft" id="ghDisconnectBtn" style="color:#fb7185;">Disconnect</button>` : ''}
+          </div>
+          ${ghCfg.lastSyncedAt ? `<div class="text-xs text-muted">Last synced: ${new Date(ghCfg.lastSyncedAt).toLocaleString()}</div>` : ''}
+        </div>
+      </div>
+
+      <div class="glass-card between wrap gap-2 alive-enter" style="--i:3;">
         <div class="row wrap gap-2">
           <button type="button" class="btn-soft" id="exportDataBtn">${ico('download', 14)} Export backup</button>
           <label class="btn-soft" style="cursor:pointer;">
@@ -4133,8 +4498,78 @@
       state.word = document.getElementById('setWord').value.trim() || 'Bloom';
       saveState(); playSound('habit'); renderSidebar(); showToast('Settings saved! ✨');
     });
+
+    // GitHub Auto-Backup handlers
+    const readGhInputs = () => {
+      const tokEl = document.getElementById('ghTokenInput');
+      if (tokEl) ghCfg.token = tokEl.value.trim();
+      if (ghCfg.mode === 'gist') {
+        const gEl = document.getElementById('ghGistInput');
+        if (gEl) ghCfg.gistId = gEl.value.trim();
+      } else {
+        const rEl = document.getElementById('ghRepoInput');
+        const bEl = document.getElementById('ghBranchInput');
+        const pEl = document.getElementById('ghPathInput');
+        if (rEl) ghCfg.repo = rEl.value.trim();
+        if (bEl) ghCfg.branch = bEl.value.trim() || 'main';
+        if (pEl) ghCfg.path = pEl.value.trim() || GH_BACKUP_FILE;
+      }
+      saveGhCfg();
+    };
+    el.querySelectorAll('[data-ghmode]').forEach(b => b.addEventListener('click', () => {
+      readGhInputs();
+      ghCfg.mode = b.dataset.ghmode;
+      saveGhCfg();
+      playSound('tap');
+      renderSettings(el);
+    }));
+    document.getElementById('ghAutoToggleBtn').addEventListener('click', () => {
+      readGhInputs();
+      ghCfg.enabled = !ghCfg.enabled;
+      saveGhCfg();
+      playSound('tap');
+      if (ghCfg.enabled && ghCfg.token) runGitHubBackup(true);
+      else updateGhStatusUI(ghCfg.enabled ? 'Add token to start syncing' : 'Auto-backup paused', 'muted');
+      renderSettings(el);
+    });
+    document.getElementById('ghSaveBackupBtn').addEventListener('click', async () => {
+      readGhInputs();
+      if (!ghCfg.token) { showToast('Paste your GitHub token first'); return; }
+      ghCfg.enabled = true;
+      saveGhCfg();
+      const ok = await runGitHubBackup(true);
+      if (ok) renderSettings(el);
+    });
+    document.getElementById('ghRestoreBtn').addEventListener('click', () => {
+      readGhInputs();
+      if (!ghCfg.token) { showToast('Paste your GitHub token first'); return; }
+      openSheet(`
+        <h1 class="serif-heading mb-2" style="font-size:22px;margin:0 0 8px;">Restore from GitHub?</h1>
+        <p class="text-sm text-sec mb-4">This replaces the data on this device with your latest GitHub backup (${ghCfg.mode==='gist'?'Secret Gist':escapeHtml(ghCfg.repo || 'Repo')}).</p>
+        <div class="row gap-2">
+          <button type="button" class="btn-soft" id="cancelGhRestore" style="flex:1;" autofocus>Cancel</button>
+          <button type="button" class="btn-dark" id="confirmGhRestore" style="flex:1;">Restore</button>
+        </div>
+      `);
+      document.getElementById('cancelGhRestore').addEventListener('click', closeSheet);
+      document.getElementById('confirmGhRestore').addEventListener('click', async () => {
+        closeSheet();
+        await restoreFromGitHub();
+      });
+    });
+    const discBtn = document.getElementById('ghDisconnectBtn');
+    if (discBtn) discBtn.addEventListener('click', () => {
+      clearTimeout(ghBackupTimer);
+      ghPending = false;
+      ghCfg = { enabled: false, mode: 'gist', token: '', gistId: '', repo: '', path: GH_BACKUP_FILE, branch: 'main', lastSyncedAt: '', lastStatus: 'Disconnected' };
+      try { localStorage.removeItem(GH_BACKUP_KEY); } catch (e) {}
+      playSound('undo');
+      renderSettings(el);
+      showToast('GitHub Auto-Backup disconnected');
+    });
+
     document.getElementById('exportDataBtn').addEventListener('click', () => {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
+      const blob = new Blob([buildBackupPayload()], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url; a.download = 'bloom-2027-backup.json'; a.click();
@@ -4146,7 +4581,8 @@
       const reader = new FileReader();
       reader.onload = () => {
         try {
-          const parsed = JSON.parse(String(reader.result));
+          const parsedRaw = JSON.parse(String(reader.result));
+          const parsed = parsedRaw && parsedRaw.data ? parsedRaw.data : parsedRaw;
           const base = makeFreshState();
           state = Object.assign({}, base, parsed, {
             onboarded: true,
